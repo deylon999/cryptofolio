@@ -59,7 +59,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           httpapi.NewRouter(log, users, folio, tokens),
+		Handler:           httpapi.NewRouter(log, users, folio, tokens, pool.Ping),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

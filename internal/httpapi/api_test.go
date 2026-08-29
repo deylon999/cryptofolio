@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -109,13 +110,13 @@ func (p fixedPrices) Prices(context.Context, []string, string) (map[string]decim
 	return quotes, time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), nil
 }
 
-func newTestAPI(t *testing.T, quotes fixedPrices) http.Handler {
+func newTestAPI(t *testing.T, quotes fixedPrices, ping func(context.Context) error) http.Handler {
 	t.Helper()
 	tokens := auth.NewIssuer("test-secret-that-is-long-enough", time.Hour)
 	users := auth.NewService(&memUsers{byEmail: map[string]auth.User{}}, tokens)
 	folio := portfolio.NewService(&memHoldings{held: map[uuid.UUID]portfolio.Holding{}}, quotes)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return httpapi.NewRouter(log, users, folio, tokens)
+	return httpapi.NewRouter(log, users, folio, tokens, ping)
 }
 
 func call(t *testing.T, h http.Handler, method, path, token string, body string) *httptest.ResponseRecorder {
@@ -149,7 +150,7 @@ func register(t *testing.T, h http.Handler) string {
 }
 
 func TestHoldingsRequireAToken(t *testing.T) {
-	h := newTestAPI(t, fixedPrices{})
+	h := newTestAPI(t, fixedPrices{}, alive)
 
 	for _, path := range []string{"/v1/holdings", "/v1/portfolio/summary"} {
 		if rec := call(t, h, http.MethodGet, path, "", ""); rec.Code != http.StatusUnauthorized {
@@ -162,7 +163,7 @@ func TestHoldingsRequireAToken(t *testing.T) {
 }
 
 func TestCreateThenSummarize(t *testing.T) {
-	h := newTestAPI(t, fixedPrices{"bitcoin": "62000", "ethereum": "3000"})
+	h := newTestAPI(t, fixedPrices{"bitcoin": "62000", "ethereum": "3000"}, alive)
 	token := register(t, h)
 
 	created := call(t, h, http.MethodPost, "/v1/holdings", token,
@@ -225,7 +226,7 @@ func TestCreateThenSummarize(t *testing.T) {
 }
 
 func TestCreateRejectsBadInput(t *testing.T) {
-	h := newTestAPI(t, fixedPrices{})
+	h := newTestAPI(t, fixedPrices{}, alive)
 	token := register(t, h)
 
 	bad := []string{
@@ -240,5 +241,22 @@ func TestCreateRejectsBadInput(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("got %d for %s", rec.Code, body)
 		}
+	}
+}
+
+func alive(context.Context) error { return nil }
+
+func TestHealthzFollowsTheDatabase(t *testing.T) {
+	if rec := call(t, newTestAPI(t, fixedPrices{}, alive), http.MethodGet, "/healthz", "", ""); rec.Code != http.StatusOK {
+		t.Errorf("здоровая база: got %d, want 200", rec.Code)
+	}
+
+	down := func(context.Context) error { return errors.New("connection refused") }
+	rec := call(t, newTestAPI(t, fixedPrices{}, down), http.MethodGet, "/healthz", "", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("база лежит: got %d, want 503", rec.Code)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"status":"down"`)) {
+		t.Errorf("тело ответа: %s", rec.Body)
 	}
 }

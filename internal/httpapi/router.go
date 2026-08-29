@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -15,10 +16,11 @@ type api struct {
 	users *auth.Service
 	folio *portfolio.Service
 	log   *slog.Logger
+	ping  func(context.Context) error
 }
 
-func NewRouter(log *slog.Logger, users *auth.Service, folio *portfolio.Service, tokens auth.Issuer) http.Handler {
-	a := &api{users: users, folio: folio, log: log}
+func NewRouter(log *slog.Logger, users *auth.Service, folio *portfolio.Service, tokens auth.Issuer, ping func(context.Context) error) http.Handler {
+	a := &api{users: users, folio: folio, log: log, ping: ping}
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -29,9 +31,7 @@ func NewRouter(log *slog.Logger, users *auth.Service, folio *portfolio.Service, 
 	r.Use(middleware.RequestSize(64 << 10))
 	r.Use(middleware.Timeout(20 * time.Second))
 
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+	r.Get("/healthz", a.health)
 
 	r.Route("/v1", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
@@ -54,4 +54,16 @@ func NewRouter(log *slog.Logger, users *auth.Service, folio *portfolio.Service, 
 	})
 
 	return r
+}
+
+func (a *api) health(w http.ResponseWriter, r *http.Request) {
+	// Свой таймаут: если база висит, проверка живости не должна повиснуть с ней.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	if err := a.ping(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "down"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
