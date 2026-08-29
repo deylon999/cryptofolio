@@ -1,5 +1,7 @@
 # cryptofolio
 
+[![ci](https://github.com/deylon999/cryptofolio/actions/workflows/ci.yml/badge.svg)](https://github.com/deylon999/cryptofolio/actions/workflows/ci.yml)
+
 Учёт криптопортфеля. Записываешь покупки, сервис тянет цены с CoinGecko и считает, в плюсе ты или в минусе.
 
 Go 1.25, PostgreSQL 16, chi.
