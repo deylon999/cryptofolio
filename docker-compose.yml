@@ -20,11 +20,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    env_file: .env
     environment:
-      APP_ADDR: ":8080"
+      # В контейнере база не на localhost, так что строку подключения
+      # перекрываем: та, что в .env, рассчитана на запуск бинарника с хоста.
       DATABASE_URL: postgres://cryptofolio:cryptofolio@db:5432/cryptofolio?sslmode=disable
-      JWT_SECRET: dev-secret-change-me
-      LOG_LEVEL: debug
     ports:
       - "8080:8080"
 
