@@ -177,6 +177,9 @@ func TestCreateThenSummarize(t *testing.T) {
 	if loc := created.Header().Get("Location"); !strings.HasPrefix(loc, "/v1/holdings/") {
 		t.Errorf("Location header is %q", loc)
 	}
+	if !bytes.Contains(created.Body.Bytes(), []byte(`"bought_at":"2024-11-02T00:00:00Z"`)) {
+		t.Errorf("timestamps must go out as UTC: %s", created.Body)
+	}
 
 	second := call(t, h, http.MethodPost, "/v1/holdings", token,
 		`{"coin_id":"ethereum","symbol":"eth","quantity":"2","buy_price":"1800","bought_at":"2024-12-15T00:00:00Z"}`)

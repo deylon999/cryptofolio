@@ -72,6 +72,9 @@ type summaryResponse struct {
 	Unpriced    []string           `json:"unpriced,omitempty"`
 }
 
+// timestamptz приезжает из postgres в зоне сессии, поэтому только что
+// записанная строка и прочитанная обратно форматируются по-разному. Прибиваем
+// формат к UTC здесь, чтобы наружу всегда уходил Z.
 func toHolding(h portfolio.Holding) holdingResponse {
 	return holdingResponse{
 		ID:          h.ID,
@@ -80,10 +83,10 @@ func toHolding(h portfolio.Holding) holdingResponse {
 		Quantity:    h.Quantity,
 		BuyPrice:    h.BuyPrice,
 		BuyCurrency: h.BuyCurrency,
-		BoughtAt:    h.BoughtAt,
+		BoughtAt:    h.BoughtAt.UTC(),
 		Note:        h.Note,
-		CreatedAt:   h.CreatedAt,
-		UpdatedAt:   h.UpdatedAt,
+		CreatedAt:   h.CreatedAt.UTC(),
+		UpdatedAt:   h.UpdatedAt.UTC(),
 	}
 }
 
