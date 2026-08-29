@@ -42,12 +42,12 @@ func NewRouter(log *slog.Logger, users *auth.Service, folio *portfolio.Service, 
 
 		r.Group(func(r chi.Router) {
 			r.Use(authenticate(tokens))
-			r.Route("/holdings", func(r chi.Router) {
-				r.Get("/", a.listHoldings)
-				r.Post("/", a.createHolding)
-				r.Get("/{id}", a.getHolding)
-				r.Patch("/{id}", a.patchHolding)
-				r.Delete("/{id}", a.deleteHolding)
+			r.Route("/transactions", func(r chi.Router) {
+				r.Get("/", a.listTransactions)
+				r.Post("/", a.createTransaction)
+				r.Get("/{id}", a.getTransaction)
+				r.Patch("/{id}", a.patchTransaction)
+				r.Delete("/{id}", a.deleteTransaction)
 			})
 			r.Get("/portfolio/summary", a.summary)
 		})

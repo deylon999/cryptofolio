@@ -53,7 +53,7 @@ func run() error {
 	tokens := auth.NewIssuer(cfg.JWTSecret, cfg.JWTTTL)
 	users := auth.NewService(postgres.NewUserRepo(pool), tokens)
 	folio := portfolio.NewService(
-		postgres.NewHoldingRepo(pool),
+		postgres.NewTransactionRepo(pool),
 		prices.NewClient(cfg.CoinGeckoBaseURL, cfg.CoinGeckoAPIKey, cfg.PriceCacheTTL),
 	)
 

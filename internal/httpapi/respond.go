@@ -43,7 +43,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, msg := http.StatusInternalServerError, "internal error"
 	switch {
 	case errors.Is(err, portfolio.ErrNotFound):
-		status, msg = http.StatusNotFound, "holding not found"
+		status, msg = http.StatusNotFound, "transaction not found"
 	case errors.Is(err, portfolio.ErrInvalidInput),
 		errors.Is(err, portfolio.ErrCurrencyMismatch),
 		errors.Is(err, prices.ErrUnsupportedCurrency),
@@ -53,6 +53,10 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status, msg = http.StatusUnauthorized, "invalid email or password"
 	case errors.Is(err, auth.ErrEmailTaken):
 		status, msg = http.StatusConflict, "email already registered"
+	// Запрос сам по себе корректный, он не сходится с историей по монете,
+	// поэтому 409, а не 400.
+	case errors.Is(err, portfolio.ErrOversold):
+		status, msg = http.StatusConflict, err.Error()
 	case errors.Is(err, prices.ErrUpstream):
 		status, msg = http.StatusServiceUnavailable, "price provider unavailable"
 	}

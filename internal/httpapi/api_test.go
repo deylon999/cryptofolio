@@ -21,57 +21,69 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type memHoldings struct {
-	mu   sync.Mutex
-	held map[uuid.UUID]portfolio.Holding
+type memTransactions struct {
+	mu  sync.Mutex
+	txs map[uuid.UUID]portfolio.Transaction
 }
 
-func (m *memHoldings) AddHolding(_ context.Context, h portfolio.Holding) error {
+func (m *memTransactions) AddTransaction(_ context.Context, t portfolio.Transaction) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.held[h.ID] = h
+	m.txs[t.ID] = t
 	return nil
 }
 
-func (m *memHoldings) Holding(_ context.Context, userID, id uuid.UUID) (portfolio.Holding, error) {
+func (m *memTransactions) Transaction(_ context.Context, userID, id uuid.UUID) (portfolio.Transaction, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	h, ok := m.held[id]
-	if !ok || h.UserID != userID {
-		return portfolio.Holding{}, portfolio.ErrNotFound
+	t, ok := m.txs[id]
+	if !ok || t.UserID != userID {
+		return portfolio.Transaction{}, portfolio.ErrNotFound
 	}
-	return h, nil
+	return t, nil
 }
 
-func (m *memHoldings) Holdings(_ context.Context, userID uuid.UUID) ([]portfolio.Holding, error) {
+func (m *memTransactions) Transactions(_ context.Context, userID uuid.UUID) ([]portfolio.Transaction, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []portfolio.Holding
-	for _, h := range m.held {
-		if h.UserID == userID {
-			out = append(out, h)
+	var out []portfolio.Transaction
+	for _, t := range m.txs {
+		if t.UserID == userID {
+			out = append(out, t)
 		}
 	}
 	return out, nil
 }
 
-func (m *memHoldings) UpdateHolding(_ context.Context, h portfolio.Holding) error {
+func (m *memTransactions) TransactionsForCoin(_ context.Context, userID uuid.UUID, coinID string) ([]portfolio.Transaction, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.held[h.ID]; !ok {
+	var out []portfolio.Transaction
+	for _, t := range m.txs {
+		if t.UserID == userID && t.CoinID == coinID {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (m *memTransactions) UpdateTransaction(_ context.Context, t portfolio.Transaction) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.txs[t.ID]; !ok {
 		return portfolio.ErrNotFound
 	}
-	m.held[h.ID] = h
+	m.txs[t.ID] = t
 	return nil
 }
 
-func (m *memHoldings) DeleteHolding(_ context.Context, userID, id uuid.UUID) error {
+func (m *memTransactions) DeleteTransaction(_ context.Context, userID, id uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if h, ok := m.held[id]; !ok || h.UserID != userID {
+	if t, ok := m.txs[id]; !ok || t.UserID != userID {
 		return portfolio.ErrNotFound
 	}
-	delete(m.held, id)
+	delete(m.txs, id)
 	return nil
 }
 
@@ -110,16 +122,18 @@ func (p fixedPrices) Prices(context.Context, []string, string) (map[string]decim
 	return quotes, time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), nil
 }
 
+func alive(context.Context) error { return nil }
+
 func newTestAPI(t *testing.T, quotes fixedPrices, ping func(context.Context) error) http.Handler {
 	t.Helper()
 	tokens := auth.NewIssuer("test-secret-that-is-long-enough", time.Hour)
 	users := auth.NewService(&memUsers{byEmail: map[string]auth.User{}}, tokens)
-	folio := portfolio.NewService(&memHoldings{held: map[uuid.UUID]portfolio.Holding{}}, quotes)
+	folio := portfolio.NewService(&memTransactions{txs: map[uuid.UUID]portfolio.Transaction{}}, quotes)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return httpapi.NewRouter(log, users, folio, tokens, ping)
 }
 
-func call(t *testing.T, h http.Handler, method, path, token string, body string) *httptest.ResponseRecorder {
+func call(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if body != "" {
@@ -149,79 +163,138 @@ func register(t *testing.T, h http.Handler) string {
 	return out.Token
 }
 
-func TestHoldingsRequireAToken(t *testing.T) {
+func create(t *testing.T, h http.Handler, token, body string) string {
+	t.Helper()
+	rec := call(t, h, http.MethodPost, "/v1/transactions", token, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: got %d, body %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode id: %v", err)
+	}
+	return out.ID
+}
+
+func TestTransactionsRequireAToken(t *testing.T) {
 	h := newTestAPI(t, fixedPrices{}, alive)
 
-	for _, path := range []string{"/v1/holdings", "/v1/portfolio/summary"} {
+	for _, path := range []string{"/v1/transactions", "/v1/portfolio/summary"} {
 		if rec := call(t, h, http.MethodGet, path, "", ""); rec.Code != http.StatusUnauthorized {
-			t.Errorf("GET %s without a token: got %d, want 401", path, rec.Code)
+			t.Errorf("GET %s без токена: got %d, want 401", path, rec.Code)
 		}
 	}
-	if rec := call(t, h, http.MethodGet, "/v1/holdings", "not.a.token", ""); rec.Code != http.StatusUnauthorized {
-		t.Errorf("garbage token: got %d, want 401", rec.Code)
+	if rec := call(t, h, http.MethodGet, "/v1/transactions", "not.a.token", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("мусорный токен: got %d, want 401", rec.Code)
 	}
 }
 
-func TestCreateThenSummarize(t *testing.T) {
+func TestBuySellAndSummarize(t *testing.T) {
 	h := newTestAPI(t, fixedPrices{"bitcoin": "62000", "ethereum": "3000"}, alive)
 	token := register(t, h)
 
-	created := call(t, h, http.MethodPost, "/v1/holdings", token,
-		`{"coin_id":"bitcoin","symbol":"btc","quantity":"0.35","buy_price":"41200.50","bought_at":"2024-11-02T00:00:00Z"}`)
+	created := call(t, h, http.MethodPost, "/v1/transactions", token,
+		`{"coin_id":"bitcoin","symbol":"btc","quantity":"2","price":"50000","executed_at":"2025-01-10T00:00:00Z"}`)
 	if created.Code != http.StatusCreated {
-		t.Fatalf("create: got %d, body %s", created.Code, created.Body)
+		t.Fatalf("покупка: got %d, body %s", created.Code, created.Body)
 	}
 	// суммы обязаны уходить строками: JSON-число у клиента станет float64
-	if !bytes.Contains(created.Body.Bytes(), []byte(`"quantity":"0.35"`)) {
-		t.Errorf("quantity is not serialised as a string: %s", created.Body)
+	if !bytes.Contains(created.Body.Bytes(), []byte(`"quantity":"2"`)) {
+		t.Errorf("quantity сериализован не строкой: %s", created.Body)
 	}
-	if loc := created.Header().Get("Location"); !strings.HasPrefix(loc, "/v1/holdings/") {
-		t.Errorf("Location header is %q", loc)
+	// side по умолчанию — покупка
+	if !bytes.Contains(created.Body.Bytes(), []byte(`"side":"buy"`)) {
+		t.Errorf("side по умолчанию должен быть buy: %s", created.Body)
 	}
-	if !bytes.Contains(created.Body.Bytes(), []byte(`"bought_at":"2024-11-02T00:00:00Z"`)) {
-		t.Errorf("timestamps must go out as UTC: %s", created.Body)
+	if !bytes.Contains(created.Body.Bytes(), []byte(`"executed_at":"2025-01-10T00:00:00Z"`)) {
+		t.Errorf("время обязано уходить в UTC: %s", created.Body)
 	}
 
-	second := call(t, h, http.MethodPost, "/v1/holdings", token,
-		`{"coin_id":"ethereum","symbol":"eth","quantity":"2","buy_price":"1800","bought_at":"2024-12-15T00:00:00Z"}`)
-	if second.Code != http.StatusCreated {
-		t.Fatalf("create second: got %d, body %s", second.Code, second.Body)
-	}
+	create(t, h, token, `{"coin_id":"bitcoin","symbol":"btc","side":"sell","quantity":"1","price":"60000","executed_at":"2025-06-01T00:00:00Z"}`)
+	create(t, h, token, `{"coin_id":"ethereum","symbol":"eth","quantity":"2","price":"1800","executed_at":"2025-02-15T00:00:00Z"}`)
 
 	rec := call(t, h, http.MethodGet, "/v1/portfolio/summary?vs=usd", token, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("summary: got %d, body %s", rec.Code, rec.Body)
+		t.Fatalf("сводка: got %d, body %s", rec.Code, rec.Body)
 	}
 	var summary struct {
-		Currency    string `json:"currency"`
-		CostBasis   string `json:"cost_basis"`
-		MarketValue string `json:"market_value"`
-		PL          string `json:"pl"`
-		Positions   []struct {
-			CoinID string `json:"coin_id"`
-			Symbol string `json:"symbol"`
+		CostBasis    string `json:"cost_basis"`
+		MarketValue  string `json:"market_value"`
+		UnrealizedPL string `json:"unrealized_pl"`
+		RealizedPL   string `json:"realized_pl"`
+		PL           string `json:"pl"`
+		Positions    []struct {
+			CoinID     string `json:"coin_id"`
+			Symbol     string `json:"symbol"`
+			Quantity   string `json:"quantity"`
+			RealizedPL string `json:"realized_pl"`
 		} `json:"positions"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
-		t.Fatalf("decode summary: %v", err)
+		t.Fatalf("разбор сводки: %v", err)
 	}
 
-	// 0.35 * 41200.50 + 2 * 1800 = 14420.175 + 3600
-	if summary.CostBasis != "18020.175" {
-		t.Errorf("cost basis: got %s, want 18020.175", summary.CostBasis)
+	// осталось 1 BTC по 50000 и 2 ETH по 1800
+	if summary.CostBasis != "53600" {
+		t.Errorf("cost basis: got %s, want 53600", summary.CostBasis)
 	}
-	// 0.35 * 62000 + 2 * 3000 = 21700 + 6000
-	if summary.MarketValue != "27700" {
-		t.Errorf("market value: got %s, want 27700", summary.MarketValue)
+	// 1 * 62000 + 2 * 3000
+	if summary.MarketValue != "68000" {
+		t.Errorf("market value: got %s, want 68000", summary.MarketValue)
 	}
-	if summary.PL != "9679.825" {
-		t.Errorf("p/l: got %s, want 9679.825", summary.PL)
+	if summary.UnrealizedPL != "14400" {
+		t.Errorf("нереализованная: got %s, want 14400", summary.UnrealizedPL)
+	}
+	// продали 1 BTC по 60000 при средней 50000
+	if summary.RealizedPL != "10000" {
+		t.Errorf("реализованная: got %s, want 10000", summary.RealizedPL)
+	}
+	if summary.PL != "24400" {
+		t.Errorf("итого: got %s, want 24400", summary.PL)
 	}
 	if len(summary.Positions) != 2 || summary.Positions[0].CoinID != "bitcoin" {
-		t.Fatalf("positions: %+v", summary.Positions)
+		t.Fatalf("позиции: %+v", summary.Positions)
 	}
 	if summary.Positions[0].Symbol != "BTC" {
-		t.Errorf("symbol should be upper-cased on the way in, got %q", summary.Positions[0].Symbol)
+		t.Errorf("тикер должен подниматься в верхний регистр, got %q", summary.Positions[0].Symbol)
+	}
+	if summary.Positions[0].Quantity != "1" {
+		t.Errorf("остаток по btc: got %s, want 1", summary.Positions[0].Quantity)
+	}
+}
+
+func TestCannotSellMoreThanHeld(t *testing.T) {
+	h := newTestAPI(t, fixedPrices{"bitcoin": "62000"}, alive)
+	token := register(t, h)
+	create(t, h, token, `{"coin_id":"bitcoin","symbol":"btc","quantity":"1","price":"50000","executed_at":"2025-01-10T00:00:00Z"}`)
+
+	rec := call(t, h, http.MethodPost, "/v1/transactions", token,
+		`{"coin_id":"bitcoin","symbol":"btc","side":"sell","quantity":"2","price":"60000","executed_at":"2025-06-01T00:00:00Z"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("продажа сверх остатка: got %d, want 409, body %s", rec.Code, rec.Body)
+	}
+}
+
+// Удалить покупку, из-под которой уже продано, нельзя: иначе история перестанет
+// сходиться задним числом.
+func TestDeletingABuyThatIsAlreadySoldIsRejected(t *testing.T) {
+	h := newTestAPI(t, fixedPrices{"bitcoin": "62000"}, alive)
+	token := register(t, h)
+
+	buy := create(t, h, token, `{"coin_id":"bitcoin","symbol":"btc","quantity":"1","price":"50000","executed_at":"2025-01-10T00:00:00Z"}`)
+	create(t, h, token, `{"coin_id":"bitcoin","symbol":"btc","side":"sell","quantity":"1","price":"60000","executed_at":"2025-06-01T00:00:00Z"}`)
+
+	rec := call(t, h, http.MethodDelete, "/v1/transactions/"+buy, token, "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("удаление покрывающей покупки: got %d, want 409, body %s", rec.Code, rec.Body)
+	}
+
+	// уменьшить её количество тоже нельзя
+	patch := call(t, h, http.MethodPatch, "/v1/transactions/"+buy, token, `{"quantity":"0.5"}`)
+	if patch.Code != http.StatusConflict {
+		t.Fatalf("урезание покрывающей покупки: got %d, want 409, body %s", patch.Code, patch.Body)
 	}
 }
 
@@ -230,21 +303,19 @@ func TestCreateRejectsBadInput(t *testing.T) {
 	token := register(t, h)
 
 	bad := []string{
-		`{"coin_id":"bitcoin","symbol":"btc","quantity":"0","buy_price":"100","bought_at":"2024-11-02T00:00:00Z"}`,
-		`{"coin_id":"bitcoin","symbol":"btc","quantity":"1","buy_price":"-1","bought_at":"2024-11-02T00:00:00Z"}`,
-		`{"coin_id":"Bit Coin","symbol":"btc","quantity":"1","buy_price":"100","bought_at":"2024-11-02T00:00:00Z"}`,
-		`{"coin_id":"bitcoin","symbol":"btc","quantity":"1","buy_price":"100"}`,
-		`{"coin_id":"bitcoin","symbol":"btc","quantity":"1","buy_price":"100","bought_at":"2024-11-02T00:00:00Z","surprise":true}`,
+		`{"coin_id":"bitcoin","symbol":"btc","quantity":"0","price":"100","executed_at":"2025-01-10T00:00:00Z"}`,
+		`{"coin_id":"bitcoin","symbol":"btc","quantity":"1","price":"-1","executed_at":"2025-01-10T00:00:00Z"}`,
+		`{"coin_id":"Bit Coin","symbol":"btc","quantity":"1","price":"100","executed_at":"2025-01-10T00:00:00Z"}`,
+		`{"coin_id":"bitcoin","symbol":"btc","side":"short","quantity":"1","price":"100","executed_at":"2025-01-10T00:00:00Z"}`,
+		`{"coin_id":"bitcoin","symbol":"btc","quantity":"1","price":"100"}`,
+		`{"coin_id":"bitcoin","symbol":"btc","quantity":"1","price":"100","executed_at":"2025-01-10T00:00:00Z","surprise":true}`,
 	}
 	for _, body := range bad {
-		rec := call(t, h, http.MethodPost, "/v1/holdings", token, body)
-		if rec.Code != http.StatusBadRequest {
+		if rec := call(t, h, http.MethodPost, "/v1/transactions", token, body); rec.Code != http.StatusBadRequest {
 			t.Errorf("got %d for %s", rec.Code, body)
 		}
 	}
 }
-
-func alive(context.Context) error { return nil }
 
 func TestHealthzFollowsTheDatabase(t *testing.T) {
 	if rec := call(t, newTestAPI(t, fixedPrices{}, alive), http.MethodGet, "/healthz", "", ""); rec.Code != http.StatusOK {
